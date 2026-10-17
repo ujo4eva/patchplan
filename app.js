@@ -285,10 +285,13 @@ function flags() {
 
   for (const m of state.mixes) {
     if (!mixUsed(m)) continue;
-    if (!trim(m.outSocket) && !trim(m.destination) && !trim(m.name)) continue;
     const assigned = state.channels.filter(c => (c.mixes || []).includes(m.number)).length;
-    if (assigned && !trim(m.outSocket) && !trim(m.destination)) {
-      out.push({ level: 'warn', text: `Mix ${m.number} has ${assigned} channel(s) but no output socket or destination — where does it come out?` });
+    if (!assigned) continue;
+    if (!trim(m.outSocket)) {
+      out.push({ level: 'warn', text: `Mix ${m.number} has ${assigned} channel(s) but no output socket — which XLR does it come out of?` });
+    }
+    if (!trim(m.destination) && !trim(m.destinationType)) {
+      out.push({ level: 'warn', text: `Mix ${m.number} has no destination — is it a wedge, an IEM, something else?` });
     }
   }
 
@@ -323,7 +326,8 @@ function buildGrid(container, cols, rows, opts) {
         td.textContent = c.readonly(row, ri);
       } else {
         const value = c.get ? c.get(row, ri) : row[c.key];
-        const control = editor(c, value, v => opts.onEdit(ri, c.key, v));
+        const rowLabel = opts.rowLabel ? opts.rowLabel(row, ri) : String(ri + 1);
+        const control = editor(c, value, v => opts.onEdit(ri, c.key, v), rowLabel);
         if (c.key === 'mixes') control.dataset.mixfield = String(ri);
         td.append(control);
       }
@@ -348,7 +352,14 @@ function buildGrid(container, cols, rows, opts) {
   return table;
 }
 
-function editor(col, value, onChange) {
+function editor(col, value, onChange, rowLabel) {
+  const control = buildControl(col, value, onChange);
+  control.name = col.key + '-' + (rowLabel == null ? 'x' : rowLabel);
+  control.setAttribute('aria-label', col.label + ' ' + (rowLabel == null ? '' : rowLabel));
+  return control;
+}
+
+function buildControl(col, value, onChange) {
   if (col.type === 'bool') {
     const i = el('input', { type: 'checkbox' });
     i.checked = !!value;
@@ -531,6 +542,7 @@ const ROW_ACTIONS = (mover, dup, del) => [
 function renderInputs() {
   buildGrid($('#inputs-table'), INPUT_COLS, state.channels, {
     id: 'inputs',
+    rowLabel: (row, ri) => 'channel ' + (ri + 1),
     onEdit: editChannel,
     actions: ROW_ACTIONS(moveChannel, dupChannel, delChannel),
     onEnterLast: () => { addChannel(true); },
@@ -592,6 +604,7 @@ function focusCell(ri, editColIndex) {
 function renderMixes() {
   buildGrid($('#mixes-table'), MIX_COLS, state.mixes, {
     id: 'mixes',
+    rowLabel: (row, ri) => 'mix ' + (ri + 1),
     onEdit: (ri, key, val) => { state.mixes[ri][key] = val; commit(); },
     // no duplicate: inserting a mix would shift every later bus number, and with it
     // every channel assignment. Up/down/delete only.
@@ -606,6 +619,7 @@ function renderMixes() {
 function renderMatrix() {
   buildGrid($('#matrix-table'), MATRIX_COLS, state.matrix, {
     id: 'matrix',
+    rowLabel: (row, ri) => 'matrix ' + (ri + 1),
     onEdit: (ri, key, val) => { state.matrix[ri][key] = val; commit(); },
     actions: ROW_ACTIONS(
       (i, d) => moveIn(state.matrix, i, d, renderMatrix),
@@ -618,6 +632,7 @@ function renderMatrix() {
 function renderMain() {
   buildGrid($('#main-table'), MAIN_COLS, [state.main], {
     id: 'main',
+    rowLabel: () => 'main',
     onEdit: (ri, key, val) => { state.main[key] = val; commit(); },
     actions: null,
   });
@@ -626,6 +641,7 @@ function renderMain() {
 function renderFx() {
   buildGrid($('#fx-table'), FX_COLS, state.fx, {
     id: 'fx',
+    rowLabel: (row, ri) => 'FX slot ' + (ri + 1),
     onEdit: (ri, key, val) => { state.fx[ri][key] = val; commit(); },
     actions: ROW_ACTIONS(
       (i, d) => moveIn(state.fx, i, d, renderFx),
@@ -638,6 +654,7 @@ function renderFx() {
 function renderGroups() {
   buildGrid($('#groups-table'), GROUP_COLS, state.groups, {
     id: 'groups',
+    rowLabel: (row, ri) => 'group ' + (ri + 1),
     onEdit: (ri, key, val) => { const g = state.groups[ri]; const col = GROUP_COLS.find(x => x.key === key); g[key] = col.set ? col.set(val) : val; commit(); },
     actions: ROW_ACTIONS(
       (i, d) => moveIn(state.groups, i, d, renderGroups),
@@ -723,7 +740,7 @@ function renderOutputs() {
     return;
   }
   readOnlyGrid($('#outputs-table'), ['Output socket', 'Fed from', 'Destination'],
-    rows.map(o => [o.socket || '—', o.source, o.destination || '—']));
+    rows.map(o => [o.socket || '??', o.source, o.destination || '??']));
 }
 
 function renderFlags() {
@@ -759,18 +776,24 @@ function renderAll() {
 
 const SYS_FIELDS = ['name', 'venue', 'designedBy', 'date', 'desk', 'firmware', 'powerDrops', 'notes'];
 
+function syncTitle() {
+  // the page title becomes the filename when you print to PDF
+  document.title = (trim(state.system.name) || 'Untitled system') + ' — patchplan';
+}
+
 function renderSetup() {
   for (const k of SYS_FIELDS) {
     const node = $('#sys-' + k);
     if (node) node.value = state.system[k] || '';
   }
+  syncTitle();
 }
 
 function bindSetup() {
   for (const k of SYS_FIELDS) {
     const node = $('#sys-' + k);
     if (!node) continue;
-    node.addEventListener('input', () => { state.system[k] = node.value; commit(); });
+    node.addEventListener('input', () => { state.system[k] = node.value; syncTitle(); commit(); });
   }
 }
 
@@ -839,15 +862,17 @@ function buildPack() {
       }
       return tr;
     });
-    const table = el('table', { class: 'doc' }, el('thead', {}, head2), el('tbody', {}, bodyRows));
+    const table = el('table', { class: 'doc mixassign' }, el('thead', {}, head2), el('tbody', {}, bodyRows));
     const foot = el('tfoot');
     const ftr = el('tr');
-    ftr.append(el('td', {}, ), el('td', { text: 'Destination' }));
+    ftr.append(el('td', {}), el('td', { text: 'Destination' }));
     for (const m of liveMixes) ftr.append(el('td', { text: trim(m.destination) || trim(m.outSocket) || '??' }));
     foot.append(ftr);
     table.append(foot);
 
-    root.append(el('div', { class: 'sheet page-break' },
+    // no forced page break here — `tr { break-inside: avoid }` moves the whole
+    // sheet on if it does not fit, without wasting a page on short designs
+    root.append(el('div', { class: 'sheet' },
       el('h2', { text: 'Mix assignment' }),
       table,
       el('p', { class: 'doc-note', text: 'Destination row is where each mix comes out. M = mix number.' }),

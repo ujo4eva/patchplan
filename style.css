@@ -193,12 +193,20 @@ table.mixgrid th.rot { writing-mode: vertical-rl; transform: rotate(180deg); pad
 .pack-meta { display: flex; flex-wrap: wrap; gap: .35rem 1.5rem; font-size: .78rem; color: var(--muted); margin-top: .4rem; }
 .pack-meta b { color: var(--ink); font-weight: 600; }
 
-.sheet { margin-top: 1.1rem; break-inside: avoid; }
+.sheet { margin-top: 1.1rem; }
+/* only for sheets small enough that splitting them would be ugly */
+.sheet.keep { break-inside: avoid; }
 .sheet h2 {
   font-size: .8rem; margin: 0 0 .4rem; padding-bottom: .2rem;
   border-bottom: 1px solid var(--ink); text-transform: uppercase; letter-spacing: .08em;
 }
 table.doc { border-collapse: collapse; width: 100%; font-size: .74rem; }
+/* the mix matrix is deliberately not full width, so the tick columns sit
+   next to the names instead of being flung to the right margin */
+table.doc.mixassign { width: auto; }
+table.doc.mixassign th:nth-child(2), table.doc.mixassign td:nth-child(2) { min-width: 11rem; }
+table.doc.mixassign th:first-child, table.doc.mixassign td:first-child,
+table.doc.mixassign th, table.doc.mixassign td.tick { width: 2.2rem; text-align: center; }
 table.doc th {
   text-align: left; border-bottom: 1px solid var(--line-strong);
   font-size: .62rem; text-transform: uppercase; letter-spacing: .05em;
