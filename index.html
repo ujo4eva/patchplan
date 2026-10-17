@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>patchplan — design a sound system, print a handoff</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="app-head no-print">
+  <div class="brand">
+    <h1>patchplan</h1>
+    <p class="tagline">Design a sound system, print a handoff.</p>
+  </div>
+  <div class="actions">
+    <button id="btn-new" class="ghost" title="Start over with an empty system">New</button>
+    <button id="btn-open" class="ghost">Open JSON</button>
+    <button id="btn-save" class="ghost">Download JSON</button>
+    <button id="btn-print" class="primary">Print handoff</button>
+    <input type="file" id="file-open" accept="application/json,.json" hidden>
+  </div>
+</header>
+
+<div id="banner" class="banner no-print" hidden>
+  <span class="banner-text"></span>
+  <button id="banner-save">Download now</button>
+  <button id="banner-dismiss" class="ghost">Dismiss</button>
+</div>
+
+<nav class="tabs no-print" id="tabs">
+  <button data-tab="setup" class="active">Setup</button>
+  <button data-tab="inputs">Inputs</button>
+  <button data-tab="mixes">Mixes &amp; Outputs</button>
+  <button data-tab="fx">FX &amp; Groups</button>
+  <button data-tab="handoff">Handoff</button>
+</nav>
+
+<main>
+
+  <!-- ── SETUP ─────────────────────────────────────────────── -->
+  <section id="tab-setup" class="tab">
+    <h2>System</h2>
+    <div class="form-grid">
+      <label>System name
+        <input id="sys-name" type="text" placeholder="Sunday service — main rig">
+      </label>
+      <label>Venue / room
+        <input id="sys-venue" type="text" placeholder="University chapel">
+      </label>
+      <label>Designed by
+        <input id="sys-designedBy" type="text" placeholder="your name">
+      </label>
+      <label>Date
+        <input id="sys-date" type="date">
+      </label>
+      <label>Desk
+        <input id="sys-desk" type="text" placeholder="Midas M32">
+      </label>
+      <label>Firmware
+        <input id="sys-firmware" type="text" placeholder="e.g. 4.06">
+      </label>
+      <label>Power drops available
+        <input id="sys-powerDrops" type="text" placeholder="e.g. 4 (2 stage left, 2 stage right)">
+      </label>
+    </div>
+    <label class="block">Notes for the implementer
+      <textarea id="sys-notes" rows="5" placeholder="Anything that does not fit a column. Access, quirks, who to call, where the spare XLRs live."></textarea>
+    </label>
+    <div class="hint">
+      <strong>Convention.</strong> The stage end is written as <code>box socket</code> —
+      e.g. <code>DL32 07</code>. That string plus the channel number is the whole patch: it
+      tells the implementer both ends of the cable.
+    </div>
+  </section>
+
+  <!-- ── INPUTS ────────────────────────────────────────────── -->
+  <section id="tab-inputs" class="tab" hidden>
+    <div class="toolbar">
+      <label class="inline">Start from a template
+        <select id="tpl-select">
+          <option value="">choose…</option>
+        </select>
+      </label>
+      <button id="btn-add-ch">+ Add channel</button>
+      <button id="btn-dup-last" class="ghost">Duplicate last</button>
+      <span class="spacer"></span>
+      <span class="muted" id="input-count"></span>
+    </div>
+    <p class="hint">
+      <strong>Paste a block straight from a spreadsheet</strong> into any cell — columns fill
+      right and down from where you paste. Order:
+      <code>Name · Source · Model · Position · Stand · 48V · Stage end · Mixes</code>.
+      <code>Enter</code> on the last row adds a row. Arrows and <code>Tab</code> navigate.
+      Channel numbers are derived from row order, so reordering never breaks the patch — keep
+      unused channels in the list named <code>SPARE</code> instead of deleting them.
+    </p>
+    <div id="inputs-table" class="table-wrap"></div>
+    <div id="input-flags" class="flags"></div>
+  </section>
+
+  <!-- ── MIXES & OUTPUTS ───────────────────────────────────── -->
+  <section id="tab-mixes" class="tab" hidden>
+    <h2>Mixes <span class="muted">(buses — usually monitor mixes)</span></h2>
+    <div class="toolbar">
+      <button id="btn-add-mix">+ Add mix</button>
+      <span class="muted">Destination is what the implementer plugs in and points at the player.</span>
+    </div>
+    <div id="mixes-table" class="table-wrap"></div>
+
+    <h2>Mix assignment <span class="muted">(click to assign a channel to a mix)</span></h2>
+    <div id="mix-grid" class="table-wrap"></div>
+
+    <h2>Matrix <span class="muted">(delay towers, green room, stream, video village)</span></h2>
+    <div class="toolbar"><button id="btn-add-mtx">+ Add matrix</button></div>
+    <div id="matrix-table" class="table-wrap"></div>
+
+    <h2>Main</h2>
+    <div id="main-table" class="table-wrap"></div>
+
+    <h2>Outputs <span class="muted">— derived, not typed</span></h2>
+    <div id="outputs-table" class="table-wrap"></div>
+  </section>
+
+  <!-- ── FX & GROUPS ───────────────────────────────────────── -->
+  <section id="tab-fx" class="tab" hidden>
+    <h2>FX slots <span class="muted">(planned, not wired)</span></h2>
+    <div class="toolbar"><button id="btn-add-fx">+ Add FX slot</button></div>
+    <div id="fx-table" class="table-wrap"></div>
+
+    <h2>DCAs &amp; mute groups <span class="muted">(grouping, not signal path)</span></h2>
+    <div class="toolbar">
+      <button id="btn-add-dca">+ Add DCA</button>
+      <button id="btn-add-mute">+ Add mute group</button>
+    </div>
+    <div id="groups-table" class="table-wrap"></div>
+  </section>
+
+  <!-- ── HANDOFF ───────────────────────────────────────────── -->
+  <section id="tab-handoff" class="tab" hidden>
+    <div class="toolbar no-print">
+      <button id="btn-print2" class="primary">Print / save as PDF</button>
+      <span class="muted">A4 portrait. Printed output is the deliverable.</span>
+    </div>
+    <div id="pack" class="paper"></div>
+  </section>
+
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
