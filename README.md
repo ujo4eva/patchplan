@@ -32,7 +32,7 @@ downloaded file is the real copy. Reload it with **Open JSON**.
 ## Fields
 
 Only what an implementer actually reads. Deliberately absent: colour, per-channel notes,
-send levels, gain, stand type per channel, cable lengths. Send levels are a on/off decision
+send levels, gain, stand type per channel, cable lengths. Send levels are an on/off decision
 at design time — the levels themselves are set at the desk.
 
 Channel numbers are **derived from row order**, so reordering can never desynchronise the

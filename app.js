@@ -15,7 +15,6 @@ function el(tag, props = {}, ...kids) {
     if (v === null || v === undefined) continue;
     if (k === 'class') n.className = v;
     else if (k === 'text') n.textContent = v;
-    else if (k === 'html') n.innerHTML = v;
     else if (k.startsWith('on')) n.addEventListener(k.slice(2).toLowerCase(), v);
     else if (v === true) n.setAttribute(k, '');
     else if (v !== false) n.setAttribute(k, v);
@@ -24,9 +23,16 @@ function el(tag, props = {}, ...kids) {
   return n;
 }
 
-const todayISO = () => new Date().toISOString().slice(0, 10);
+const todayISO = () => {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
 const trim = v => String(v == null ? '' : v).trim();
 const low = v => trim(v).toLowerCase();
+const normKey = v => low(v).replace(/\s+/g, ' ');
+const isPlainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isSpare = c => low(c && c.name) === 'spare';
 
 function parseMixes(v) {
   const nums = String(v == null ? '' : v)
@@ -36,10 +42,67 @@ function parseMixes(v) {
   return [...new Set(nums)].sort((a, b) => a - b);
 }
 
+function parseTsv(text) {
+  if (!text) return [];
+  const cleaned = String(text).replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  if (!cleaned) return [];
+  return cleaned.split('\n').map(l => l.split('\t'));
+}
+
+function sanitizeFilename(name) {
+  const cleaned = trim(name).replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
+  return cleaned || 'system';
+}
+
+function remapAfterMixSwap(channels, numA, numB) {
+  for (const c of channels) {
+    c.mixes = (c.mixes || [])
+      .map(n => (n === numA ? numB : n === numB ? numA : n))
+      .sort((x, y) => x - y);
+  }
+}
+
+function remapAfterMixDelete(channels, gone) {
+  for (const c of channels) {
+    c.mixes = (c.mixes || [])
+      .filter(n => n !== gone)
+      .map(n => (n > gone ? n - 1 : n));
+  }
+}
+
+function remapGroupMembersOnSwap(groups, numA, numB) {
+  for (const g of groups) {
+    g.members = (g.members || [])
+      .map(n => (n === numA ? numB : n === numB ? numA : n))
+      .sort((x, y) => x - y);
+  }
+}
+
+function remapGroupMembersOnDelete(groups, gone) {
+  for (const g of groups) {
+    g.members = (g.members || [])
+      .filter(n => n !== gone)
+      .map(n => (n > gone ? n - 1 : n));
+  }
+}
+
+function remapGroupMembersOnInsert(groups, afterNum) {
+  for (const g of groups) {
+    g.members = (g.members || [])
+      .map(n => (n > afterNum ? n + 1 : n));
+  }
+}
+
 /* ── state ───────────────────────────────────────────────────────── */
 
 const LS_KEY = 'patchplan.v1';
 const SCHEMA = 1;
+
+const emptyChannel = () => ({ name: '', sourceType: '', sourceModel: '', position: '', standRequired: false, phantom: false, stageSocket: '', mixes: [] });
+const emptyMix = number => ({ number, name: '', destinationType: '', outSocket: '', destination: '' });
+const emptyMatrix = number => ({ number, name: '', source: '', outSocket: '', destination: '' });
+const emptyFx = () => ({ type: '', purpose: '', source: '', ret: '' });
+const emptyGroup = (kind = 'DCA') => ({ kind, name: '', members: [] });
 
 function defaultState() {
   return {
@@ -48,8 +111,8 @@ function defaultState() {
       name: '', venue: '', designedBy: '', date: todayISO(),
       desk: 'Midas M32', firmware: '', powerDrops: '', notes: '',
     },
-    channels: [],
-    mixes: Array.from({ length: 8 }, (_, i) => ({ number: i + 1, name: '', destinationType: '', outSocket: '', destination: '' })),
+    channels: [emptyChannel()],
+    mixes: Array.from({ length: 8 }, (_, i) => emptyMix(i + 1)),
     matrix: [],
     main: { name: 'Main LR', outSocket: '', destination: '' },
     fx: [],
@@ -59,16 +122,91 @@ function defaultState() {
 
 let state = defaultState();
 
+function renumberState(s) {
+  s.mixes.forEach((m, i) => { m.number = i + 1; });
+  s.matrix.forEach((x, i) => { x.number = i + 1; });
+}
+
+function pickOption(val, options, fallback = '') {
+  const hit = options.find(o => low(o) === low(val));
+  return hit === undefined ? fallback : hit;
+}
+
+const SOURCE_TYPES = ['', 'mic', 'DI', 'playback', 'talkback'];
+const MIX_TYPES = ['', 'wedge', 'IEM', 'sidefill', 'subs', 'other'];
+const GROUP_KINDS = ['DCA', 'Mute'];
+
 function normalize(s) {
   const d = defaultState();
-  const out = Object.assign(d, s || {});
-  out.system = Object.assign(d.system, (s && s.system) || {});
-  out.main = Object.assign(d.main, (s && s.main) || {});
-  for (const k of ['channels', 'mixes', 'matrix', 'fx', 'groups']) {
-    if (!Array.isArray(out[k])) out[k] = d[k].slice();
-  }
-  out.channels.forEach(c => { c.mixes = parseMixes(c.mixes); });
-  out.schemaVersion = SCHEMA;
+  const src = isPlainObject(s) ? s : {};
+  const sysSrc = isPlainObject(src.system) ? src.system : {};
+  const mainSrc = isPlainObject(src.main) ? src.main : {};
+
+  const out = {
+    schemaVersion: SCHEMA,
+    system: {
+      name: sysSrc.name != null ? String(sysSrc.name) : d.system.name,
+      venue: sysSrc.venue != null ? String(sysSrc.venue) : d.system.venue,
+      designedBy: sysSrc.designedBy != null ? String(sysSrc.designedBy) : d.system.designedBy,
+      date: sysSrc.date != null ? String(sysSrc.date) : d.system.date,
+      desk: sysSrc.desk != null ? String(sysSrc.desk) : d.system.desk,
+      firmware: sysSrc.firmware != null ? String(sysSrc.firmware) : d.system.firmware,
+      powerDrops: sysSrc.powerDrops != null ? String(sysSrc.powerDrops) : d.system.powerDrops,
+      notes: sysSrc.notes != null ? String(sysSrc.notes) : d.system.notes,
+    },
+    channels: Array.isArray(src.channels)
+      ? src.channels.filter(isPlainObject).map(c => ({
+          name: c.name != null ? String(c.name) : '',
+          sourceType: pickOption(c.sourceType, SOURCE_TYPES, ''),
+          sourceModel: c.sourceModel != null ? String(c.sourceModel) : '',
+          position: c.position != null ? String(c.position) : '',
+          standRequired: !!c.standRequired,
+          phantom: !!c.phantom,
+          stageSocket: c.stageSocket != null ? String(c.stageSocket) : '',
+          mixes: parseMixes(c.mixes),
+        }))
+      : d.channels.slice(),
+    mixes: Array.isArray(src.mixes)
+      ? src.mixes.filter(isPlainObject).map((m, i) => ({
+          number: i + 1,
+          name: m.name != null ? String(m.name) : '',
+          destinationType: pickOption(m.destinationType, MIX_TYPES, ''),
+          outSocket: m.outSocket != null ? String(m.outSocket) : '',
+          destination: m.destination != null ? String(m.destination) : '',
+        }))
+      : d.mixes.slice(),
+    matrix: Array.isArray(src.matrix)
+      ? src.matrix.filter(isPlainObject).map((x, i) => ({
+          number: i + 1,
+          name: x.name != null ? String(x.name) : '',
+          source: x.source != null ? String(x.source) : '',
+          outSocket: x.outSocket != null ? String(x.outSocket) : '',
+          destination: x.destination != null ? String(x.destination) : '',
+        }))
+      : [],
+    main: {
+      name: mainSrc.name != null ? String(mainSrc.name) : d.main.name,
+      outSocket: mainSrc.outSocket != null ? String(mainSrc.outSocket) : d.main.outSocket,
+      destination: mainSrc.destination != null ? String(mainSrc.destination) : d.main.destination,
+    },
+    fx: Array.isArray(src.fx)
+      ? src.fx.filter(isPlainObject).map(f => ({
+          type: f.type != null ? String(f.type) : '',
+          purpose: f.purpose != null ? String(f.purpose) : '',
+          source: f.source != null ? String(f.source) : '',
+          ret: f.ret != null ? String(f.ret) : '',
+        }))
+      : [],
+    groups: Array.isArray(src.groups)
+      ? src.groups.filter(isPlainObject).map(g => ({
+          kind: pickOption(g.kind, GROUP_KINDS, 'DCA'),
+          name: g.name != null ? String(g.name) : '',
+          members: parseMixes(g.members),
+        }))
+      : [],
+  };
+
+  renumberState(out);
   return out;
 }
 
@@ -172,8 +310,7 @@ function bumpEdits() {
  *  Channel→mix assignments are positional too (see delMix), which keeps the
  *  two in step without ever silently repointing a channel at a different bus. */
 function renumber() {
-  state.mixes.forEach((m, i) => { m.number = i + 1; });
-  state.matrix.forEach((x, i) => { x.number = i + 1; });
+  renumberState(state);
 }
 
 /** Commit a change: persist, refresh derived views, mark the pack stale. */
@@ -198,15 +335,17 @@ function usedChannels() {
 
 function counts() {
   const used = usedChannels();
-  const by = t => used.filter(x => x.c.sourceType === t).length;
+  const active = used.filter(x => !isSpare(x.c));
+  const by = t => active.filter(x => x.c.sourceType === t).length;
   return {
-    channels: used.length,
+    channels: active.length,
+    spares: used.length - active.length,
     mics: by('mic'),
     dis: by('DI'),
     playback: by('playback'),
     talkback: by('talkback'),
-    stands: used.filter(x => x.c.standRequired).length,
-    phantom: used.filter(x => x.c.phantom).length,
+    stands: active.filter(x => x.c.standRequired).length,
+    phantom: active.filter(x => x.c.phantom).length,
     stageSockets: used.filter(x => trim(x.c.stageSocket)).length,
     mixes: state.mixes.filter(mixUsed).length,
     outputs: outputs().length,
@@ -214,8 +353,12 @@ function counts() {
 }
 
 function mixUsed(m) {
-  if (trim(m.name) || trim(m.outSocket) || trim(m.destination)) return true;
+  if (trim(m.name) || trim(m.destinationType) || trim(m.outSocket) || trim(m.destination)) return true;
   return state.channels.some(c => (c.mixes || []).includes(m.number));
+}
+
+function matrixUsed(x) {
+  return !!(trim(x.name) || trim(x.source) || trim(x.outSocket) || trim(x.destination));
 }
 
 /** Outputs are derived from mixes + matrix + main — never typed. */
@@ -230,7 +373,7 @@ function outputs() {
     });
   }
   for (const x of state.matrix) {
-    if (!trim(x.outSocket) && !trim(x.destination)) continue;
+    if (!matrixUsed(x)) continue;
     rows.push({
       socket: trim(x.outSocket),
       source: 'Mtx ' + x.number + (trim(x.name) ? ' (' + trim(x.name) + ')' : '') + (trim(x.source) ? ' ← ' + trim(x.source) : ''),
@@ -253,6 +396,7 @@ function flags() {
   }
 
   for (const { c, n } of used) {
+    if (isSpare(c)) continue;
     const miss = [];
     if (!trim(c.name)) miss.push('name');
     if (!trim(c.sourceType)) miss.push('source');
@@ -263,9 +407,9 @@ function flags() {
   const dupes = (pairs, what) => {
     const map = new Map();
     for (const [key, label] of pairs) {
-      if (!key) continue;
-      const k = low(key);
-      if (!map.has(k)) map.set(k, { original: key, who: [] });
+      if (!trim(key)) continue;
+      const k = normKey(key);
+      if (!map.has(k)) map.set(k, { original: trim(key), who: [] });
       map.get(k).who.push(label);
     }
     for (const { original, who } of map.values()) {
@@ -294,6 +438,25 @@ function flags() {
       out.push({ level: 'warn', text: `Mix ${m.number} has no destination — is it a wedge, an IEM, something else?` });
     }
   }
+
+  for (const x of state.matrix) {
+    if (!matrixUsed(x)) continue;
+    if (!trim(x.outSocket)) {
+      out.push({ level: 'warn', text: `Matrix ${x.number}${trim(x.name) ? ' (' + trim(x.name) + ')' : ''} has no output socket.` });
+    }
+  }
+
+  if (trim(state.main.destination) && !trim(state.main.outSocket)) {
+    out.push({ level: 'warn', text: `${trim(state.main.name) || 'Main'} has a destination but no output socket.` });
+  }
+
+  const maxCh = state.channels.length;
+  state.groups.forEach((g, i) => {
+    const label = `${g.kind || 'DCA'} ${i + 1}${trim(g.name) ? ' (' + trim(g.name) + ')' : ''}`;
+    for (const num of g.members || []) {
+      if (num > maxCh) out.push({ level: 'warn', text: `${label} references channel ${num}, which does not exist.` });
+    }
+  });
 
   if (!out.length) out.push({ level: 'ok', text: 'No problems found.' });
   return out;
@@ -336,7 +499,7 @@ function buildGrid(container, cols, rows, opts) {
     if (opts.actions) {
       const td = el('td', { class: 'row-actions' });
       for (const a of opts.actions) {
-        td.append(el('button', { class: 'mini', title: a.title, text: a.label, onclick: () => a.run(ri) }));
+        td.append(el('button', { type: 'button', class: 'mini', title: a.title, text: a.label, onclick: () => a.run(ri) }));
       }
       tr.append(td);
     }
@@ -384,15 +547,35 @@ function attachKeyNav(tbody) {
     const t = ev.target;
     if (!(t instanceof HTMLInputElement)) return;
     const isText = t.type === 'text';
+    const isCheck = t.type === 'checkbox';
+    if (!isText && !isCheck) return;
+
+    const tr = t.closest('tr'), td = t.closest('td');
+    const siblings = Array.from(tbody.children);
+    const i = siblings.indexOf(tr), j = Array.from(tr.children).indexOf(td);
+
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
-      if (!isText) return;
-      const tr = t.closest('tr'), td = t.closest('td');
-      const siblings = Array.from(tbody.children);
-      const i = siblings.indexOf(tr), j = Array.from(tr.children).indexOf(td);
       const next = siblings[i + (ev.key === 'ArrowDown' ? 1 : -1)];
       if (!next) return;
       const control = next.children[j] && next.children[j].querySelector('input, select');
-      if (control) { ev.preventDefault(); control.focus(); if (isText) control.select(); }
+      if (control) { ev.preventDefault(); control.focus(); if (control.type === 'text') control.select(); }
+      return;
+    }
+
+    if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
+      if (isText) {
+        const atStart = t.selectionStart === 0 && t.selectionEnd === 0;
+        const atEnd = t.selectionStart === t.value.length && t.selectionEnd === t.value.length;
+        if (ev.key === 'ArrowLeft' && !atStart) return;
+        if (ev.key === 'ArrowRight' && !atEnd) return;
+      }
+      const dir = ev.key === 'ArrowRight' ? 1 : -1;
+      for (let col = j + dir; col >= 0 && col < tr.children.length; col += dir) {
+        const cell = tr.children[col];
+        if (cell.classList.contains('row-actions')) continue;
+        const control = cell.querySelector('input, select');
+        if (control) { ev.preventDefault(); control.focus(); if (control.type === 'text') control.select(); return; }
+      }
     }
   });
 }
@@ -428,13 +611,14 @@ function attachPaste(tbody, cols, opts) {
     const startEdit = editable.findIndex(e => e.i === startCol);
     if (startEdit < 0) return;
 
-    const matrix = text.replace(/\r/g, '').split('\n').filter(l => l.length).map(l => l.split('\t'));
+    const matrix = parseTsv(text);
     let lastRow = startRow;
     matrix.forEach((cells, r) => {
+      const ri = startRow + r;
+      if (opts.maxRows && ri >= opts.maxRows) return;
       cells.forEach((raw, c) => {
         const target = editable[startEdit + c];
         if (!target) return;
-        const ri = startRow + r;
         opts.onEdit(ri, target.c.key, coerce(target.c, trim(raw)), true);
         lastRow = Math.max(lastRow, ri);
       });
@@ -444,10 +628,10 @@ function attachPaste(tbody, cols, opts) {
 }
 
 function coerce(col, val) {
-  if (col.type === 'bool') return /^(1|true|x|✓|y|yes|on|stand)$/i.test(val);
+  if (col.type === 'bool') return /^(1|true|x|✓|y|yes|on|stand|48v|\+48v|phantom)$/i.test(val);
   if (col.type === 'select') {
-    const hit = col.options.find(o => low(o) === low(val));
-    return hit === undefined ? val : hit;
+    const fallback = col.options.includes('') ? '' : col.options[0];
+    return pickOption(val, col.options, fallback);
   }
   return val;
 }
@@ -459,24 +643,25 @@ function docTable(headers, rows, opts = {}) {
   for (const h of headers) head.append(el('th', { text: h }));
   table.append(el('thead', {}, head));
   const tbody = el('tbody');
-  for (const row of rows) {
+  rows.forEach((row, ri) => {
     const tr = el('tr');
-    if (opts.blank) tr.className = 'blank';
-    for (const cell of row) {
+    const rc = typeof opts.rowClass === 'function' ? opts.rowClass(row, ri) : (opts.blank ? 'blank' : '');
+    if (rc) tr.className = rc;
+    row.forEach((cell, ci) => {
       const td = el('td');
+      if (opts.colClasses && opts.colClasses[ci]) td.className = opts.colClasses[ci];
       if (cell && cell.nodeType) td.append(cell);
       else td.textContent = cell == null ? '' : String(cell);
       tr.append(td);
-    }
+    });
     tbody.append(tr);
-  }
+  });
   table.append(tbody);
   return table;
 }
 
-function readOnlyGrid(container, headers, rows) {
-  const wrap = el('div', { class: 'table-wrap' }, docTable(headers, rows));
-  container.replaceChildren(wrap);
+function readOnlyGrid(container, headers, rows, opts) {
+  container.replaceChildren(docTable(headers, rows, opts));
 }
 
 /* ── column specs ────────────────────────────────────────────────── */
@@ -484,7 +669,7 @@ function readOnlyGrid(container, headers, rows) {
 const INPUT_COLS = [
   { key: '_n', label: 'Ch', readonly: (row, i) => String(i + 1) },
   { key: 'name', label: 'Name', width: '9rem' },
-  { key: 'sourceType', label: 'Source', type: 'select', options: ['', 'mic', 'DI', 'playback', 'talkback'] },
+  { key: 'sourceType', label: 'Source', type: 'select', options: SOURCE_TYPES },
   { key: 'sourceModel', label: 'Model', width: '8rem' },
   { key: 'position', label: 'Position', width: '10rem' },
   { key: 'standRequired', label: 'Stand', type: 'bool' },
@@ -496,7 +681,7 @@ const INPUT_COLS = [
 const MIX_COLS = [
   { key: '_n', label: 'Mix', readonly: (row, i) => String(i + 1) },
   { key: 'name', label: 'Name', width: '11rem' },
-  { key: 'destinationType', label: 'Type', type: 'select', options: ['', 'wedge', 'IEM', 'sidefill', 'subs', 'other'] },
+  { key: 'destinationType', label: 'Type', type: 'select', options: MIX_TYPES },
   { key: 'outSocket', label: 'Output socket', width: '8rem' },
   { key: 'destination', label: 'Destination', width: '14rem' },
 ];
@@ -525,7 +710,7 @@ const FX_COLS = [
 
 const GROUP_COLS = [
   { key: '_n', label: '#', readonly: (row, i) => String(i + 1) },
-  { key: 'kind', label: 'Kind', type: 'select', options: ['DCA', 'Mute'] },
+  { key: 'kind', label: 'Kind', type: 'select', options: GROUP_KINDS },
   { key: 'name', label: 'Name', width: '12rem' },
   { key: 'members', label: 'Members (ch numbers)', width: '16rem', get: g => (g.members || []).join(','), set: parseMixes },
 ];
@@ -546,9 +731,14 @@ function renderInputs() {
     onEdit: editChannel,
     actions: ROW_ACTIONS(moveChannel, dupChannel, delChannel),
     onEnterLast: () => { addChannel(true); },
-    afterPaste: lastRow => { while (state.channels.length <= lastRow) addChannelRaw(); renderAll(); focusCell(lastRow, 0); },
+    afterPaste: lastRow => {
+      while (state.channels.length <= lastRow) addChannelRaw();
+      commit();
+      renderAll();
+      focusCell(lastRow, 0);
+    },
   });
-  $('#input-count').textContent = state.channels.length + ' channel rows';
+  $('#input-count').textContent = state.channels.length + ' channel ' + (state.channels.length === 1 ? 'row' : 'rows');
 }
 
 function editChannel(ri, key, val, isPaste) {
@@ -558,11 +748,10 @@ function editChannel(ri, key, val, isPaste) {
   if (col && col.set) c[key] = col.set(val);
   else c[key] = val;
   if (!isPaste) commit();
-  else { persist(); packDirty = true; }
 }
 
 function addChannelRaw() {
-  state.channels.push({ name: '', sourceType: '', sourceModel: '', position: '', standRequired: false, phantom: false, stageSocket: '', mixes: [] });
+  state.channels.push(emptyChannel());
 }
 
 function addChannel(focus) {
@@ -576,19 +765,22 @@ function addChannel(focus) {
 function dupChannel(i) {
   const copy = JSON.parse(JSON.stringify(state.channels[i]));
   state.channels.splice(i + 1, 0, copy);
-  commit(); renderInputs(); renderMixesAndOutputs();
+  remapGroupMembersOnInsert(state.groups, i + 1);
+  commit(); renderInputs(); renderMixesAndOutputs(); renderGroups();
 }
 
 function delChannel(i) {
   state.channels.splice(i, 1);
-  commit(); renderInputs(); renderMixesAndOutputs();
+  remapGroupMembersOnDelete(state.groups, i + 1);
+  commit(); renderInputs(); renderMixesAndOutputs(); renderGroups();
 }
 
 function moveChannel(i, dir) {
   const j = i + dir;
   if (j < 0 || j >= state.channels.length) return;
   [state.channels[i], state.channels[j]] = [state.channels[j], state.channels[i]];
-  commit(); renderInputs(); renderMixGrid(); markPackDirty();
+  remapGroupMembersOnSwap(state.groups, i + 1, j + 1);
+  commit(); renderInputs(); renderGroups();
   focusCell(j, 0);
 }
 
@@ -601,16 +793,25 @@ function focusCell(ri, editColIndex) {
   if (control) control.focus();
 }
 
+function editRow(arr, makeEmpty, cols, ri, key, val, isPaste) {
+  while (arr.length <= ri) arr.push(makeEmpty(arr.length + 1));
+  const row = arr[ri];
+  const col = cols.find(x => x.key === key);
+  row[key] = col && col.set ? col.set(val) : val;
+  if (!isPaste) commit();
+}
+
 function renderMixes() {
   buildGrid($('#mixes-table'), MIX_COLS, state.mixes, {
     id: 'mixes',
     rowLabel: (row, ri) => 'mix ' + (ri + 1),
-    onEdit: (ri, key, val) => { state.mixes[ri][key] = val; commit(); },
+    onEdit: (ri, key, val, isPaste) => editRow(state.mixes, emptyMix, MIX_COLS, ri, key, val, isPaste),
+    afterPaste: () => { commit(); renderMixes(); },
     // no duplicate: inserting a mix would shift every later bus number, and with it
     // every channel assignment. Up/down/delete only.
     actions: [
-      { label: '↑', title: 'Move up', run: i => moveIn(state.mixes, i, -1, renderMixes) },
-      { label: '↓', title: 'Move down', run: i => moveIn(state.mixes, i, 1, renderMixes) },
+      { label: '↑', title: 'Move up', run: i => moveMix(i, -1) },
+      { label: '↓', title: 'Move down', run: i => moveMix(i, 1) },
       { label: '✕', title: 'Delete mix', run: i => delMix(i) },
     ],
   });
@@ -620,7 +821,8 @@ function renderMatrix() {
   buildGrid($('#matrix-table'), MATRIX_COLS, state.matrix, {
     id: 'matrix',
     rowLabel: (row, ri) => 'matrix ' + (ri + 1),
-    onEdit: (ri, key, val) => { state.matrix[ri][key] = val; commit(); },
+    onEdit: (ri, key, val, isPaste) => editRow(state.matrix, emptyMatrix, MATRIX_COLS, ri, key, val, isPaste),
+    afterPaste: () => { commit(); renderMatrix(); },
     actions: ROW_ACTIONS(
       (i, d) => moveIn(state.matrix, i, d, renderMatrix),
       i => { const c = JSON.parse(JSON.stringify(state.matrix[i])); state.matrix.splice(i + 1, 0, c); commit(); renderMatrix(); },
@@ -633,7 +835,9 @@ function renderMain() {
   buildGrid($('#main-table'), MAIN_COLS, [state.main], {
     id: 'main',
     rowLabel: () => 'main',
-    onEdit: (ri, key, val) => { state.main[key] = val; commit(); },
+    maxRows: 1,
+    onEdit: (ri, key, val, isPaste) => { state.main[key] = val; if (!isPaste) commit(); },
+    afterPaste: () => { commit(); renderMain(); },
     actions: null,
   });
 }
@@ -642,7 +846,8 @@ function renderFx() {
   buildGrid($('#fx-table'), FX_COLS, state.fx, {
     id: 'fx',
     rowLabel: (row, ri) => 'FX slot ' + (ri + 1),
-    onEdit: (ri, key, val) => { state.fx[ri][key] = val; commit(); },
+    onEdit: (ri, key, val, isPaste) => editRow(state.fx, emptyFx, FX_COLS, ri, key, val, isPaste),
+    afterPaste: () => { commit(); renderFx(); },
     actions: ROW_ACTIONS(
       (i, d) => moveIn(state.fx, i, d, renderFx),
       i => { const c = JSON.parse(JSON.stringify(state.fx[i])); state.fx.splice(i + 1, 0, c); commit(); renderFx(); },
@@ -655,7 +860,8 @@ function renderGroups() {
   buildGrid($('#groups-table'), GROUP_COLS, state.groups, {
     id: 'groups',
     rowLabel: (row, ri) => 'group ' + (ri + 1),
-    onEdit: (ri, key, val) => { const g = state.groups[ri]; const col = GROUP_COLS.find(x => x.key === key); g[key] = col.set ? col.set(val) : val; commit(); },
+    onEdit: (ri, key, val, isPaste) => editRow(state.groups, emptyGroup, GROUP_COLS, ri, key, val, isPaste),
+    afterPaste: () => { commit(); renderGroups(); },
     actions: ROW_ACTIONS(
       (i, d) => moveIn(state.groups, i, d, renderGroups),
       i => { const c = JSON.parse(JSON.stringify(state.groups[i])); state.groups.splice(i + 1, 0, c); commit(); renderGroups(); },
@@ -671,15 +877,22 @@ function moveIn(arr, i, dir, rerender) {
   commit(); rerender();
 }
 
+/** Reordering mixes swaps the two bus numbers on every channel so assignments
+ *  follow the logical mix instead of silently repointing to a neighbour. */
+function moveMix(i, dir) {
+  const j = i + dir;
+  if (j < 0 || j >= state.mixes.length) return;
+  [state.mixes[i], state.mixes[j]] = [state.mixes[j], state.mixes[i]];
+  remapAfterMixSwap(state.channels, i + 1, j + 1);
+  commit();
+  renderInputs();
+  renderMixes();
+}
+
 /** Deleting a mix has to shift every channel assignment above it down by one,
  *  otherwise removing mix 2 would silently move everyone on mix 5 onto mix 4. */
 function delMix(i) {
-  const gone = i + 1;
-  state.channels.forEach(c => {
-    c.mixes = (c.mixes || [])
-      .filter(n => n !== gone)
-      .map(n => (n > gone ? n - 1 : n));
-  });
+  remapAfterMixDelete(state.channels, i + 1);
   state.mixes.splice(i, 1);
   commit(); renderAll();
 }
@@ -692,7 +905,7 @@ function renderMixesAndOutputs() {
   renderOutputs();
 }
 
-function renderMixGrid() {
+function renderMixGrid(focusTarget) {
   const container = $('#mix-grid');
   const used = usedChannels();
   if (!used.length) {
@@ -709,28 +922,40 @@ function renderMixGrid() {
 
   const tbody = el('tbody');
   for (const { c, n } of used) {
+    const chIdx = state.channels.indexOf(c);
+    const chLabel = String(n) + ' ' + (trim(c.name) || '(unnamed)');
     const tr = el('tr');
-    tr.append(el('td', { class: 'mixname', text: String(n) + ' ' + (trim(c.name) || '(unnamed)') }));
+    tr.append(el('td', { class: 'mixname', text: chLabel }));
     for (const m of state.mixes) {
       const on = (c.mixes || []).includes(m.number);
-      const td = el('td', {
-        class: 'cell' + (on ? ' on' : ''),
+      const mixLabel = 'Mix ' + m.number + (trim(m.name) ? ' ' + trim(m.name) : '');
+      const btn = el('button', {
+        type: 'button',
+        class: 'mix-toggle' + (on ? ' on' : ''),
         text: on ? '✓' : '·',
-        title: 'Ch ' + n + ' → Mix ' + m.number,
+        title: 'Ch ' + n + ' → ' + mixLabel,
+        'aria-label': 'Ch ' + chLabel + ' to ' + mixLabel,
+        'aria-pressed': on ? 'true' : 'false',
+        'data-mg-ch': String(chIdx),
+        'data-mg-mix': String(m.number),
         onclick: () => {
           c.mixes = on ? c.mixes.filter(x => x !== m.number) : [...(c.mixes || []), m.number].sort((a, b) => a - b);
-          const field = $(`#inputs-table input[data-mixfield="${state.channels.indexOf(c)}"]`);
+          const field = $(`#inputs-table input[data-mixfield="${chIdx}"]`);
           if (field) field.value = c.mixes.join(',');
           commit();
-          renderMixGrid();
+          renderMixGrid({ chIdx, mixNum: m.number });
         },
       });
-      tr.append(td);
+      tr.append(el('td', { class: 'cell' }, btn));
     }
     tbody.append(tr);
   }
   table.append(tbody);
-  container.replaceChildren(el('div', { class: 'table-wrap' }, table));
+  container.replaceChildren(table);
+  if (focusTarget) {
+    const restored = container.querySelector(`button[data-mg-ch="${focusTarget.chIdx}"][data-mg-mix="${focusTarget.mixNum}"]`);
+    if (restored) restored.focus();
+  }
 }
 
 function renderOutputs() {
@@ -740,13 +965,19 @@ function renderOutputs() {
     return;
   }
   readOnlyGrid($('#outputs-table'), ['Output socket', 'Fed from', 'Destination'],
-    rows.map(o => [o.socket || '??', o.source, o.destination || '??']));
+    rows.map(o => [o.socket || '??', o.source, o.destination || '??']),
+    { colClasses: ['mono'] });
 }
 
 function renderFlags() {
-  const ul = el('ul');
-  for (const f of flags()) ul.append(el('li', { class: f.level, text: f.text }));
-  $('#input-flags').replaceChildren(el('div', { class: 'flags' }, ul));
+  const list = flags();
+  for (const id of ['#input-flags', '#mix-flags']) {
+    const host = $(id);
+    if (!host) continue;
+    const ul = el('ul');
+    for (const f of list) ul.append(el('li', { class: f.level, text: f.text }));
+    host.replaceChildren(ul);
+  }
 }
 
 function markPackDirty() { packDirty = true; }
@@ -828,9 +1059,11 @@ function buildPack() {
   }
 
   /* counts */
-  root.append(el('div', { class: 'sheet' },
+  root.append(el('div', { class: 'sheet keep' },
     el('div', { class: 'counts' },
-      count('Channels', c.channels), count('Mics', c.mics), count('DI boxes', c.dis),
+      count('Channels', c.channels),
+      c.spares ? count('Spares', c.spares) : null,
+      count('Mics', c.mics), count('DI boxes', c.dis),
       count('Stands', c.stands), count('48V', c.phantom), count('Mixes', c.mixes),
       count('Outputs', c.outputs),
       state.system.powerDrops ? count('Power drops', state.system.powerDrops) : null,
@@ -840,12 +1073,19 @@ function buildPack() {
   /* 1 — input list: one line per cable, both ends on the line */
   const inputRows = used.map(({ c: chn, n }) => [
     n, trim(chn.name), trim(chn.sourceType), trim(chn.sourceModel), trim(chn.position),
-    trim(chn.stageSocket) || '??', chn.standRequired ? '✓' : '', chn.phantom ? '✓' : '',
+    trim(chn.stageSocket) || (isSpare(chn) ? '—' : '??'), chn.standRequired ? '✓' : '', chn.phantom ? '✓' : '',
     (chn.mixes || []).join(','),
   ]);
   root.append(el('div', { class: 'sheet' },
     el('h2', { text: 'Input list — one line per cable' }),
-    docTable(['Ch', 'Name', 'Source', 'Model', 'Position', 'Stage end', 'Stand', '48V', 'Mix'], inputRows),
+    docTable(
+      ['Ch', 'Name', 'Source', 'Model', 'Position', 'Stage end', 'Stand', '48V', 'Mix'],
+      inputRows,
+      {
+        colClasses: ['n', '', '', '', '', 'mono', 'tick', 'tick', 'mono'],
+        rowClass: (_, ri) => (isSpare(used[ri].c) ? 'blank' : ''),
+      },
+    ),
     el('p', { class: 'doc-note', text: `Channel numbers not listed are unused. ${c.stageSockets} stage socket(s) used.` }),
   ));
 
@@ -855,7 +1095,7 @@ function buildPack() {
     head2.append(el('th', { text: 'Ch' }), el('th', { text: 'Name' }));
     for (const m of liveMixes) head2.append(el('th', { text: 'M' + m.number }));
     const bodyRows = used.map(({ c: chn, n }) => {
-      const tr = el('tr');
+      const tr = el('tr', { class: isSpare(chn) ? 'blank' : '' });
       tr.append(el('td', { class: 'n', text: String(n) }), el('td', { text: trim(chn.name) }));
       for (const m of liveMixes) {
         tr.append(el('td', { class: 'tick', text: (chn.mixes || []).includes(m.number) ? '✓' : '·' }));
@@ -866,13 +1106,13 @@ function buildPack() {
     const foot = el('tfoot');
     const ftr = el('tr');
     ftr.append(el('td', {}), el('td', { text: 'Destination' }));
-    for (const m of liveMixes) ftr.append(el('td', { text: trim(m.destination) || trim(m.outSocket) || '??' }));
+    for (const m of liveMixes) {
+      ftr.append(el('td', { text: trim(m.destination) || trim(m.destinationType) || trim(m.outSocket) || '??' }));
+    }
     foot.append(ftr);
     table.append(foot);
 
-    // no forced page break here — `tr { break-inside: avoid }` moves the whole
-    // sheet on if it does not fit, without wasting a page on short designs
-    root.append(el('div', { class: 'sheet' },
+    root.append(el('div', { class: used.length <= 24 ? 'sheet keep' : 'sheet' },
       el('h2', { text: 'Mix assignment' }),
       table,
       el('p', { class: 'doc-note', text: 'Destination row is where each mix comes out. M = mix number.' }),
@@ -882,31 +1122,54 @@ function buildPack() {
   /* 3 — outputs */
   const outRows = outputs();
   if (outRows.length) {
-    root.append(el('div', { class: 'sheet' },
+    root.append(el('div', { class: 'sheet keep' },
       el('h2', { text: 'Outputs' }),
-      docTable(['Output socket', 'Fed from', 'Destination'], outRows.map(o => [o.socket || '??', o.source, o.destination || '??'])),
+      docTable(
+        ['Output socket', 'Fed from', 'Destination'],
+        outRows.map(o => [o.socket || '??', o.source, o.destination || '??']),
+        { colClasses: ['mono'] },
+      ),
     ));
   }
 
   /* 4 — FX, groups */
-  const fxRows = state.fx.filter(f => trim(f.type) || trim(f.purpose));
+  const fxRows = state.fx
+    .map((f, i) => [i + 1, trim(f.type), trim(f.purpose), trim(f.source), trim(f.ret)])
+    .filter(r => r[1] || r[2] || r[3] || r[4]);
   if (fxRows.length) {
-    root.append(el('div', { class: 'sheet' },
+    root.append(el('div', { class: 'sheet keep' },
       el('h2', { text: 'FX — planned, not wired' }),
-      docTable(['Slot', 'Type', 'Purpose', 'Fed from', 'Return'],
-        state.fx.map((f, i) => [i + 1, trim(f.type), trim(f.purpose), trim(f.source), trim(f.ret)])),
+      docTable(['Slot', 'Type', 'Purpose', 'Fed from', 'Return'], fxRows, { colClasses: ['n'] }),
     ));
   }
-  const groupRows = state.groups.filter(g => trim(g.name) || (g.members || []).length);
+  const groupRows = state.groups
+    .map((g, i) => [i + 1, g.kind || 'DCA', trim(g.name), (g.members || []).join(',')])
+    .filter(r => r[2] || r[3]);
   if (groupRows.length) {
-    root.append(el('div', { class: 'sheet' },
+    root.append(el('div', { class: 'sheet keep' },
       el('h2', { text: 'DCAs & mute groups' }),
-      docTable(['#', 'Kind', 'Name', 'Members'],
-        state.groups.map((g, i) => [i + 1, g.kind || 'DCA', trim(g.name), (g.members || []).join(',')])),
+      docTable(['#', 'Kind', 'Name', 'Members'], groupRows, { colClasses: ['n', '', '', 'mono'] }),
     ));
   }
 
-  /* 5 — label sheet */
+  /* 5 — notes */
+  if (trim(state.system.notes)) {
+    root.append(el('div', { class: 'sheet keep' },
+      el('h2', { text: 'Notes for the implementer' }),
+      el('div', { class: 'prose', text: state.system.notes }),
+    ));
+  }
+
+  /* 6 — unresolved */
+  const problems = flags().filter(f => f.level !== 'ok');
+  if (problems.length) {
+    root.append(el('div', { class: 'sheet keep' },
+      el('h2', { text: 'Unresolved before build' }),
+      el('ul', { class: 'prose' }, problems.map(p => el('li', { text: p.text }))),
+    ));
+  }
+
+  /* 7 — label sheet (last, on its own page for cutting) */
   const labels = el('div', { class: 'labels' });
   for (const { c: chn, n } of used) {
     labels.append(el('div', { class: 'label' },
@@ -919,23 +1182,6 @@ function buildPack() {
     labels,
     el('p', { class: 'doc-note', text: 'Matches the input list exactly. Number is the channel; label is the first 5 characters of the name.' }),
   ));
-
-  /* 6 — notes */
-  if (trim(state.system.notes)) {
-    root.append(el('div', { class: 'sheet' },
-      el('h2', { text: 'Notes for the implementer' }),
-      el('div', { class: 'prose', text: state.system.notes }),
-    ));
-  }
-
-  /* 7 — unresolved */
-  const problems = flags().filter(f => f.level !== 'ok');
-  if (problems.length) {
-    root.append(el('div', { class: 'sheet' },
-      el('h2', { text: 'Unresolved before build' }),
-      el('ul', { class: 'prose' }, problems.map(p => el('li', { text: p.text }))),
-    ));
-  }
 }
 
 function meta(label, value) {
@@ -952,25 +1198,33 @@ function renderPackIfStale() {
 
 /* ── save / load ─────────────────────────────────────────────────── */
 
-function downloadJSON() {
-  state.schemaVersion = SCHEMA;
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-  const a = el('a', { href: URL.createObjectURL(blob), download: (trim(state.system.name) || 'system').replace(/[^\w.-]+/g, '-') + '.patchplan.json' });
-  document.body.append(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(a.href);
+function resetSaveBanner() {
   editsSinceSave = 0;
   bannerShown = false;
   $('#banner').hidden = true;
+}
+
+function downloadJSON() {
+  state.schemaVersion = SCHEMA;
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = el('a', { href: url, download: sanitizeFilename(state.system.name) + '.patchplan.json' });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  resetSaveBanner();
 }
 
 function openJSON(file) {
   const reader = new FileReader();
   reader.onload = e => {
     try {
-      state = normalize(JSON.parse(e.target.result));
+      const parsed = JSON.parse(e.target.result);
+      if (!isPlainObject(parsed)) throw new Error('Expected a JSON object at top level.');
+      state = normalize(parsed);
       persist();
+      resetSaveBanner();
       renderAll();
     } catch (err) {
       alert('That file could not be read as a patchplan JSON file.\n\n' + err.message);
@@ -983,7 +1237,9 @@ function openJSON(file) {
 
 function showTab(name) {
   for (const btn of document.querySelectorAll('#tabs button')) {
-    btn.classList.toggle('active', btn.dataset.tab === name);
+    const active = btn.dataset.tab === name;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
   }
   for (const section of document.querySelectorAll('main > .tab')) {
     section.hidden = section.id !== 'tab-' + name;
@@ -996,7 +1252,8 @@ function showTab(name) {
 function applyTemplate(key) {
   const t = TEMPLATES[key];
   if (!t) return;
-  const hasWork = usedChannels().length || state.matrix.length || state.fx.length;
+  const hasWork = usedChannels().length || state.matrix.length || state.fx.length ||
+    state.groups.length || state.mixes.some(mixUsed);
   if (hasWork && !confirm('Replace the current design with the "' + key + '" template?')) return;
 
   state.channels = JSON.parse(JSON.stringify(t.channels));
@@ -1014,11 +1271,23 @@ function applyTemplate(key) {
  * the mix list grows, matrix and FX are added on demand.
  */
 function init() {
+  let corruptAutosave = false;
   const saved = (() => {
     // localStorage can throw outright on file:// in some configurations.
     try { return localStorage.getItem(LS_KEY); } catch (e) { return null; }
   })();
-  state = saved ? normalize(JSON.parse(saved)) : defaultState();
+  if (saved) {
+    try {
+      const parsed = JSON.parse(saved);
+      if (!isPlainObject(parsed)) throw new Error('Invalid autosave');
+      state = normalize(parsed);
+    } catch (e) {
+      corruptAutosave = true;
+      state = defaultState();
+    }
+  } else {
+    state = defaultState();
+  }
 
   const tplSelect = $('#tpl-select');
   for (const key of Object.keys(TEMPLATES)) tplSelect.append(el('option', { value: key, text: key }));
@@ -1039,23 +1308,23 @@ function init() {
     dupChannel(state.channels.length - 1);
   });
   $('#btn-add-mix').addEventListener('click', () => {
-    state.mixes.push({ number: state.mixes.length + 1, name: '', destinationType: '', outSocket: '', destination: '' });
+    state.mixes.push(emptyMix(state.mixes.length + 1));
     commit(); renderMixes(); renderMixGrid();
   });
   $('#btn-add-mtx').addEventListener('click', () => {
-    state.matrix.push({ number: state.matrix.length + 1, name: '', source: '', outSocket: '', destination: '' });
+    state.matrix.push(emptyMatrix(state.matrix.length + 1));
     commit(); renderMatrix();
   });
   $('#btn-add-fx').addEventListener('click', () => {
-    state.fx.push({ type: '', purpose: '', source: '', ret: '' });
+    state.fx.push(emptyFx());
     commit(); renderFx();
   });
   $('#btn-add-dca').addEventListener('click', () => {
-    state.groups.push({ kind: 'DCA', name: '', members: [] });
+    state.groups.push(emptyGroup('DCA'));
     commit(); renderGroups();
   });
   $('#btn-add-mute').addEventListener('click', () => {
-    state.groups.push({ kind: 'Mute', name: '', members: [] });
+    state.groups.push(emptyGroup('Mute'));
     commit(); renderGroups();
   });
 
@@ -1073,11 +1342,14 @@ function init() {
   const doPrint = () => { renderPackIfStale(); showTab('handoff'); setTimeout(() => window.print(), 50); };
   $('#btn-print').addEventListener('click', doPrint);
   $('#btn-print2').addEventListener('click', () => { renderPackIfStale(); window.print(); });
+  window.addEventListener('beforeprint', renderPackIfStale);
 
   $('#btn-new').addEventListener('click', () => {
     if (!confirm('Start a new empty system? Anything not downloaded will be lost.')) return;
     state = defaultState();
-    commit();
+    renumber();
+    persist();
+    resetSaveBanner();
     renderAll();
   });
 
@@ -1089,7 +1361,52 @@ function init() {
   });
 
   renderAll();
-  if (usedChannels().length) $('#banner').hidden = true;
+  if (corruptAutosave) {
+    showBanner('Saved browser data was unreadable, so patchplan started fresh. Open a JSON backup if you have one.');
+  } else if (usedChannels().length) {
+    $('#banner').hidden = true;
+  }
 }
 
-init();
+if (typeof document !== 'undefined') {
+  init();
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    SCHEMA,
+    TEMPLATES,
+    SOURCE_TYPES,
+    MIX_TYPES,
+    GROUP_KINDS,
+    INPUT_COLS,
+    MIX_COLS,
+    MATRIX_COLS,
+    MAIN_COLS,
+    FX_COLS,
+    GROUP_COLS,
+    defaultState,
+    normalize,
+    renumberState,
+    parseMixes,
+    parseTsv,
+    sanitizeFilename,
+    coerce,
+    isSpare,
+    touched,
+    usedChannels,
+    counts,
+    mixUsed,
+    matrixUsed,
+    outputs,
+    flags,
+    packLabel,
+    remapAfterMixSwap,
+    remapAfterMixDelete,
+    remapGroupMembersOnSwap,
+    remapGroupMembersOnDelete,
+    remapGroupMembersOnInsert,
+    _setState: s => { state = s; },
+    _getState: () => state,
+  };
+}
