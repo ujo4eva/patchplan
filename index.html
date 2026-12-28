@@ -14,32 +14,32 @@
     <p class="tagline">Design a sound system, print a handoff.</p>
   </div>
   <div class="actions">
-    <button id="btn-new" class="ghost" title="Start over with an empty system">New</button>
-    <button id="btn-open" class="ghost">Open JSON</button>
-    <button id="btn-save" class="ghost">Download JSON</button>
-    <button id="btn-print" class="primary">Print handoff</button>
+    <button type="button" id="btn-new" class="ghost" title="Start over with an empty system">New</button>
+    <button type="button" id="btn-open" class="ghost">Open JSON</button>
+    <button type="button" id="btn-save" class="ghost">Download JSON</button>
+    <button type="button" id="btn-print" class="primary">Print handoff</button>
     <input type="file" id="file-open" accept="application/json,.json" hidden>
   </div>
 </header>
 
-<div id="banner" class="banner no-print" hidden>
+<div id="banner" class="banner no-print" role="status" hidden>
   <span class="banner-text"></span>
-  <button id="banner-save">Download now</button>
-  <button id="banner-dismiss" class="ghost">Dismiss</button>
+  <button type="button" id="banner-save">Download now</button>
+  <button type="button" id="banner-dismiss" class="ghost">Dismiss</button>
 </div>
 
-<nav class="tabs no-print" id="tabs">
-  <button data-tab="setup" class="active">Setup</button>
-  <button data-tab="inputs">Inputs</button>
-  <button data-tab="mixes">Mixes &amp; Outputs</button>
-  <button data-tab="fx">FX &amp; Groups</button>
-  <button data-tab="handoff">Handoff</button>
+<nav class="tabs no-print" id="tabs" role="tablist" aria-label="Sections">
+  <button type="button" role="tab" aria-selected="true" aria-controls="tab-setup" data-tab="setup" class="active">Setup</button>
+  <button type="button" role="tab" aria-selected="false" aria-controls="tab-inputs" data-tab="inputs">Inputs</button>
+  <button type="button" role="tab" aria-selected="false" aria-controls="tab-mixes" data-tab="mixes">Mixes &amp; Outputs</button>
+  <button type="button" role="tab" aria-selected="false" aria-controls="tab-fx" data-tab="fx">FX &amp; Groups</button>
+  <button type="button" role="tab" aria-selected="false" aria-controls="tab-handoff" data-tab="handoff">Handoff</button>
 </nav>
 
 <main>
 
   <!-- ── SETUP ─────────────────────────────────────────────── -->
-  <section id="tab-setup" class="tab">
+  <section id="tab-setup" class="tab" role="tabpanel">
     <h2>System</h2>
     <div class="form-grid">
       <label>System name
@@ -75,15 +75,15 @@
   </section>
 
   <!-- ── INPUTS ────────────────────────────────────────────── -->
-  <section id="tab-inputs" class="tab" hidden>
+  <section id="tab-inputs" class="tab" role="tabpanel" hidden>
     <div class="toolbar">
       <label class="inline">Start from a template
         <select id="tpl-select">
           <option value="">choose…</option>
         </select>
       </label>
-      <button id="btn-add-ch">+ Add channel</button>
-      <button id="btn-dup-last" class="ghost">Duplicate last</button>
+      <button type="button" id="btn-add-ch">+ Add channel</button>
+      <button type="button" id="btn-dup-last" class="ghost">Duplicate last</button>
       <span class="spacer"></span>
       <span class="muted" id="input-count"></span>
     </div>
@@ -100,10 +100,10 @@
   </section>
 
   <!-- ── MIXES & OUTPUTS ───────────────────────────────────── -->
-  <section id="tab-mixes" class="tab" hidden>
+  <section id="tab-mixes" class="tab" role="tabpanel" hidden>
     <h2>Mixes <span class="muted">(buses — usually monitor mixes)</span></h2>
     <div class="toolbar">
-      <button id="btn-add-mix">+ Add mix</button>
+      <button type="button" id="btn-add-mix">+ Add mix</button>
       <span class="muted">Destination is what the implementer plugs in and points at the player.</span>
     </div>
     <div id="mixes-table" class="table-wrap"></div>
@@ -112,7 +112,7 @@
     <div id="mix-grid" class="table-wrap"></div>
 
     <h2>Matrix <span class="muted">(delay towers, green room, stream, video village)</span></h2>
-    <div class="toolbar"><button id="btn-add-mtx">+ Add matrix</button></div>
+    <div class="toolbar"><button type="button" id="btn-add-mtx">+ Add matrix</button></div>
     <div id="matrix-table" class="table-wrap"></div>
 
     <h2>Main</h2>
@@ -120,26 +120,27 @@
 
     <h2>Outputs <span class="muted">— derived, not typed</span></h2>
     <div id="outputs-table" class="table-wrap"></div>
+    <div id="mix-flags" class="flags"></div>
   </section>
 
   <!-- ── FX & GROUPS ───────────────────────────────────────── -->
-  <section id="tab-fx" class="tab" hidden>
+  <section id="tab-fx" class="tab" role="tabpanel" hidden>
     <h2>FX slots <span class="muted">(planned, not wired)</span></h2>
-    <div class="toolbar"><button id="btn-add-fx">+ Add FX slot</button></div>
+    <div class="toolbar"><button type="button" id="btn-add-fx">+ Add FX slot</button></div>
     <div id="fx-table" class="table-wrap"></div>
 
     <h2>DCAs &amp; mute groups <span class="muted">(grouping, not signal path)</span></h2>
     <div class="toolbar">
-      <button id="btn-add-dca">+ Add DCA</button>
-      <button id="btn-add-mute">+ Add mute group</button>
+      <button type="button" id="btn-add-dca">+ Add DCA</button>
+      <button type="button" id="btn-add-mute">+ Add mute group</button>
     </div>
     <div id="groups-table" class="table-wrap"></div>
   </section>
 
   <!-- ── HANDOFF ───────────────────────────────────────────── -->
-  <section id="tab-handoff" class="tab" hidden>
+  <section id="tab-handoff" class="tab" role="tabpanel" hidden>
     <div class="toolbar no-print">
-      <button id="btn-print2" class="primary">Print / save as PDF</button>
+      <button type="button" id="btn-print2" class="primary">Print / save as PDF</button>
       <span class="muted">A4 portrait. Printed output is the deliverable.</span>
     </div>
     <div id="pack" class="paper"></div>
